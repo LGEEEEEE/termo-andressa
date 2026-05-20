@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="pt-BR">
 
@@ -1754,122 +1755,69 @@
         // === FUNÇÃO SIAPE ATUALIZADA (CORREÇÃO CPF/NOME) ===
         // =================================================================
         async function processarPdfSiape(text) {
-            let cliente = { nome: 'Não lido', cpf: 'Não lido', estado: '' }; // Estado adicionado
+            console.log("PDF SIAPE Iniciado (Modo Universal - Termo)...");
+            let cliente = { nome: 'Não lido', cpf: 'Não lido', estado: '' };
             let loansFound = [];
 
-            // --- TENTATIVA 1: Layout Novo (Layout "VALERIA" / "JANDA") ---
-            console.log("Tentando Regex do SIAPE (Layout Novo)...");
-
-            // 1. Extrair dados do cliente (Layout Novo)
-            const infoRegexNovo = /CPF\nMatrícula\nNome\n(?:[^\n]+\n)([^\n]+)\n(?:[^\n]+\n)([^\n]+)/;
-
+            // 1. Extração de CPF e Nome (Compatível com Antigo e Novo)
+            const infoRegexNovo = /CPF\nMatrícula\nNome\n([^\n]+)\n(?:[^\n]*\n)?([^\n]+)/;
+            const headerRegexAntigo = /Órgão\nCPF\nMatrícula\nNome\n[^\n]+\n([^\n]+)\n[^\n]+\n([^\n]+)/;
+            
             let infoMatchNovo = text.match(infoRegexNovo);
+            let headerMatchAntigo = text.match(headerRegexAntigo);
 
-            // --- CORREÇÃO (Layout "ANTONIO JOAO") ---
-            if (!infoMatchNovo) {
-                // Regex para o layout do "ANTONIO JOAO"
-                const infoRegexAntonio = /CPF\n(?:[^\n]+\n)([^\n]+)\nMatrícula\s+(\d+)\nNome\n([A-ZÀ-Ú ]+)/;
-                const infoMatchAntonio = text.match(infoRegexAntonio);
-                if (infoMatchAntonio) {
-                    console.log("Regex SIAPE (Layout Antonio) detectado.");
-                    infoMatchNovo = [null, infoMatchAntonio[1], infoMatchAntonio[3]]; // Simula o formato do infoMatchNovo
-                }
-            }
-            // --- FIM DA CORREÇÃO ---
-
-
-            if (infoMatchNovo && infoMatchNovo[1] && infoMatchNovo[2]) {
-                const cpfPotencial = infoMatchNovo[1].trim();
-                if (/\d{3}\.\d{3}\.\d{3}-\d{2}/.test(cpfPotencial) || /\d{11}/.test(cpfPotencial.replace(/[.-]/g, ''))) {
-                    cliente.cpf = cpfPotencial;
-                    cliente.nome = infoMatchNovo[2].trim();
-                    console.log("Cliente SIAPE (Novo) encontrado:", cliente.nome);
-                } else {
-                    console.warn("Regex SIAPE (Novo) encontrou dados, mas CPF parece inválido.");
-                }
+            if (infoMatchNovo && (/\d{3}\.\d{3}\.\d{3}-\d{2}/.test(infoMatchNovo[1].trim()) || /\d{11}/.test(infoMatchNovo[1].replace(/[.-]/g, '')))) {
+                cliente.cpf = infoMatchNovo[1].trim();
+                cliente.nome = infoMatchNovo[2].trim();
+            } else if (headerMatchAntigo) {
+                cliente.cpf = headerMatchAntigo[1].trim();
+                cliente.nome = headerMatchAntigo[2].trim();
             } else {
-                console.warn("Regex SIAPE (Novo) falhou.");
+                const cpfSimples = text.match(/\d{3}\.\d{3}\.\d{3}-\d{2}/);
+                if (cpfSimples) cliente.cpf = cpfSimples[0];
+                const nomeSimples = text.match(/Nome\n([\s\S]{10,40}?)\n/);
+                if (nomeSimples && !nomeSimples[1].includes("R$")) cliente.nome = nomeSimples[1].trim();
             }
 
-            // 2. Extrair Contratos (Layout Novo)
-            const rgxEmprestimosNovo = /^([^\n]+)\n(3\d{4}\s*-\s*EMPREST[^\n]+)\n(?:.|\n)*?(R\$\s*[\d\.,]+)\n(\d{2,3}\/\d{2,3})/gm;
-            let matches = [...text.matchAll(rgxEmprestimosNovo)];
+            // 2. Extração de Contratos (Estratégia da Faca / Regex Global)
+            // Localiza: (Nº Contrato) -> (Rubrica/Banco) -> (Bloco de Detalhes)
+            const rgxContratos = /(\d{6,20})\s*\n\s*(?:\d{4,5}\s*-\s*)?(EMPREST[^\n]+|AMORT[^\n]+|CARTAO[^\n]+)([\s\S]{1,150}?)(?=\n\s*\d{6,20}\s*\n|\n\s*Demonstrativo|\n\s*Extrato|---|$)/gi;
 
-            // --- CORREÇÃO (Layout "ANTONIO JOAO") ---
-            if (matches.length === 0) {
-                // Regex para a tabela do "ANTONIO JOAO" 
-                // Formato: "35-868125886/21\n","34943-EMPREST...\n","1\n","10\n","...2021...\n","51/96\n","R$ 591,51\n"
-                const rgxAntonioTabela = /"([\d-]+[\/\d]*)"\s*,\s*"(\d+-EMPREST[^"]+)"\s*,\s*"\d+"\s*,\s*"\d+"\s*,\s*"[^"]+"\s*,\s*"(\d+\/\d+)"\s*,\s*"(R\$\s*[\d.,]+)"/g;
-                let matchesAntonio = [...text.matchAll(rgxAntonioTabela)];
-                console.log(`Regex SIAPE (Tabela Antonio) encontrou ${matchesAntonio.length} contratos.`);
+            let match;
+            while ((match = rgxContratos.exec(text)) !== null) {
+                let contrato = match[1].trim();
+                let nomeBanco = match[2].trim()
+                    .replace('EMPREST BCO PRIVADOS - ', '')
+                    .replace('EMPREST BCO OFICIAL - ', '')
+                    .replace('AMORT CARTAO CREDITO - ', '');
+                let detalhes = match[3];
 
-                matchesAntonio.forEach((match) => {
-                    const [_, numContrato, nomeBanco, parcelasStr, valor] = match;
-                    // Invertemos 'valor' e 'parcelasStr' para bater com a 'matches'
-                    matches.push([null, numContrato, nomeBanco, valor, parcelasStr]);
-                });
-            }
-            // --- FIM DA CORREÇÃO ---
+                // Limpeza de datas para proteger a captura do prazo
+                let detalhesLimpos = detalhes.replace(/\d{2}\/\d{2}\/\d{4}(?:\s+\d{2}:\d{2}:\d{2})?/g, '');
+                detalhesLimpos = detalhesLimpos.replace(/\d{2}\/\d{4}/g, '');
 
+                const valorMatch = detalhes.match(/R\$\s*([\d\.,]+)/);
+                const parcelasMatch = detalhesLimpos.match(/(\d{1,3})\/(\d{1,3})/);
 
-            matches.forEach((match) => {
-                const [_, numContrato, nomeBanco, valor, parcelasStr] = match;
-                let cleanNomeBanco = nomeBanco.replace(/^\d+\s*-\s*/, '').replace('EMPREST BCO PRIVADOS - ', '').replace('EMPREST BCO OFICIAL - ', '').replace('EMPREST BCO PRIVADOS ', '').replace('EMPREST PREV PRIVADA - ', '').trim();
-                const [pagas, total] = parcelasStr.split('/');
-                const valorParcelaNum = moedaParaFloat(valor);
-                if (parseInt(total, 10) > 900) return; // Ignora contribuições (999)
-                loansFound.push({
-                    banco: cleanNomeBanco,
-                    parcelaNum: valorParcelaNum,
-                    status: `${pagas.trim()} de ${total.trim()}`,
-                    contrato: numContrato.trim()
-                });
-            });
+                if (valorMatch && parcelasMatch) {
+                    const valorParcelaNum = moedaParaFloat(valorMatch[1]);
+                    const pagas = parseInt(parcelasMatch[1], 10);
+                    const total = parseInt(parcelasMatch[2], 10);
 
-            // --- TENTATIVA 2: Fallback para Layout Antigo (da Calculadora) ---
-            if (loansFound.length === 0) {
-                console.warn("Regex SIAPE (Novo Contratos) falhou. Tentando Regex antigo (da Calculadora)...");
+                    // Ignora taxas sindicais/anuais (mensalidades com prazo 999)
+                    if (total > 900 && !nomeBanco.toUpperCase().includes('CARTAO')) continue;
 
-                // 1. Extrair dados do cliente (Layout Antigo)
-                if (cliente.cpf === 'Não lido') {
-                    const headerRegexAntigo = /Órgão\nCPF\nMatrícula\nNome\n[^\n]+\n([^\n]+)\n[^\n]+\n([^\n]+)/;
-                    let headerMatchAntigo = text.match(headerRegexAntigo);
-                    if (headerMatchAntigo) {
-                        cliente.cpf = headerMatchAntigo[1].trim();
-                        cliente.nome = headerMatchAntigo[2].trim();
-                        console.log("Cliente SIAPE (Antigo) encontrado:", cliente.nome);
-                    }
-                }
-
-                // 2. Extrair Contratos (Layout Antigo)
-                const rgxAntigo = /(EMPREST[^\n]+)\n(?:.|\n)*?(R\$\s*[\d\.,]+)\n(\d{2,3}\/\d{2,3})/g;
-                let matchesAntigo = [...text.matchAll(rgxAntigo)];
-
-                matchesAntigo.forEach((match) => {
-                    const [_, nomeBanco, valor, parcelasStr] = match;
-                    let cleanNomeBanco = nomeBanco.replace(/^\d+\s*-\s*/, '').replace('EMPREST BCO PRIVADOS - ', '').replace('EMPREST BCO OFICIAL - ', '').trim();
-                    const [pagas, total] = parcelasStr.split('/');
-                    const valorParcelaNum = moedaParaFloat(valor);
-                    if (parseInt(total, 10) > 900) return;
                     loansFound.push({
-                        banco: cleanNomeBanco,
+                        banco: nomeBanco,
                         parcelaNum: valorParcelaNum,
                         status: `${pagas} de ${total}`,
-                        contrato: 'N/A' // Contrato fica em branco no layout antigo
+                        contrato: contrato
                     });
-                });
-            } // Fim do Fallback
-
-            // Se nenhum Regex de cliente funcionou, tenta o fallback do antigo
-            if (cliente.cpf === 'Não lido') {
-                const headerRegexAntigo = /Órgão\nCPF\nMatrícula\nNome\n[^\n]+\n([^\n]+)\n[^\n]+\n([^\n]+)/;
-                let headerMatchAntigo = text.match(headerRegexAntigo);
-                if (headerMatchAntigo) {
-                    cliente.cpf = headerMatchAntigo[1].trim();
-                    cliente.nome = headerMatchAntigo[2].trim();
-                    console.log("Cliente SIAPE (Antigo-Fallback) encontrado:", cliente.nome);
                 }
             }
+
+            // Ordena os contratos da maior parcela para a menor
+            loansFound.sort((a, b) => b.parcelaNum - a.parcelaNum);
 
             return { loans: loansFound, cliente: cliente };
         }
